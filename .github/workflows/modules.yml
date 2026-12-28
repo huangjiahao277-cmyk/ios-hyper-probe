@@ -39,6 +39,11 @@ jobs:
         working-directory: src
         run: |
           export EXT="$RUNNER_TEMP/modules"
+          export XNUDEPS="$RUNNER_TEMP/xnu-deps" XNU_CLANG_DIR=/usr/lib/llvm-21/bin BOARD=popsicle
+          mkdir -p "$XNUDEPS/host/bin"
+          ln -s "$PWD/kernel/deps/hostinc" "$XNUDEPS/hostinc"
+          install -m755 kernel/host/xnu-clang "$XNUDEPS/host/bin/xnu-clang"
+          ln -s "$HOME/theos/toolchain/linux/iphone/bin/ld" "$XNUDEPS/host/bin/ld64"
           bash external/${{ matrix.module }}/build.sh
           cd "$EXT"
           if [[ "${{ matrix.module }}" == ath12k ]]; then
@@ -49,4 +54,11 @@ jobs:
           for f; do test -s "$f"; file "$f"; done
           sha256sum "$@" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h .
+      - name: Cache only compiled module for later builds
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/modules/${{ matrix.module }}/out/ath12k.o
+            ${{ runner.temp }}/modules/${{ matrix.module }}/prefix
+          key: popsicle-e4de8063-llvm21-${{ matrix.module }}-v1
 
