@@ -1,0 +1,33 @@
+name: Build kernel host tools
+on:
+  push:
+    paths: ['.github/workflows/host.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  host:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - name: Prepare build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y flex bison m4 perl autoconf automake libtool libncurses-dev build-essential
+          git init src
+          git -C src fetch --depth=1 https://github.com/melvincarroz/ios-hyper.git e4de8063c198cef4b664f298fb3487a9525d21e3
+          git -C src checkout --detach FETCH_HEAD
+      - name: Compile and check host binaries
+        run: |
+          bash src/kernel/deps/stage1.sh "$RUNNER_TEMP/stage1"
+          cd "$RUNNER_TEMP/stage1/host/bin"
+          for tool in mig migcom tcsh unifdef unzbm; do
+            test -x "$tool"
+            file "$tool"
+            sha256sum "$tool" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/stage1/host/bin
+          key: popsicle-e4de8063-host-linux-v1
+
