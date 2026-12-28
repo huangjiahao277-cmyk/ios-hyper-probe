@@ -57,7 +57,6 @@ jobs:
         with:
           name: public-build-diagnostics
           if-no-files-found: ignore
-          if-no-files-found: ignore
           path: |
             src/build/
             src/external/*/build.log
