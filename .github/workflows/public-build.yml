@@ -1,0 +1,55 @@
+name: iOS Hyper public build
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y +            git curl python3 python3-venv make clang lld llvm +            clang-21 lld-21 llvm-21 cmake ninja-build bison flex +            zstd xz-utils p7zip-full unzip rsync golang +            binutils-aarch64-linux-gnu libssl-dev adb fastboot
+      - name: Fetch pinned source
+        run: |
+          git init src
+          git -C src fetch --depth=1 https://github.com/melvincarroz/ios-hyper.git e4de8063c198cef4b664f298fb3487a9525d21e3
+          git -C src checkout --detach FETCH_HEAD
+      - name: Download and verify IPSW
+        run: |
+          curl -fL --retry 3 +            'https://updates.cdn-apple.com/2026FallFCS/d47bac10-cddf-4f79-a014-411e2fea1fdb/iPhone12,1_27.0_24A437_Restore.ipsw' +            -o iPhone12,1_27.0_24A437_Restore.ipsw
+          echo 'e6975490354ada847d76141b15b6e397828f737266f47cc04f7da57fe3ee904f  iPhone12,1_27.0_24A437_Restore.ipsw' | sha256sum -c -
+      - name: Prepare compiler toolchain
+        run: |
+          mkdir -p "$HOME/theos/toolchain"
+          curl -fL --retry 3 +            'https://github.com/L1ghtmann/llvm-project/releases/download/test-210562/iOSToolchain-x86_64.tar.xz' |
+            tar -xJ -C "$HOME/theos/toolchain"
+          git clone --filter=blob:none --sparse https://github.com/theos/sdks.git "$HOME/theos-sdks"
+          git -C "$HOME/theos-sdks" sparse-checkout set iPhoneOS16.5.sdk
+          mkdir -p "$HOME/theos/sdks"
+          mv "$HOME/theos-sdks/iPhoneOS16.5.sdk" "$HOME/theos/sdks/"
+      - name: Build safe public components
+        working-directory: src
+        run: |
+          export EXT="$RUNNER_TEMP/modules"
+          export XNUDEPS="$RUNNER_TEMP/xnu-deps"
+          export XNU_CLANG_DIR=/usr/lib/llvm-21/bin
+          export BOARD=popsicle
+          mkdir -p "$XNUDEPS/host/bin"
+          bash external/ath12k/build.sh
+          bash external/ffmpeg/build.sh
+          echo "Public components completed"
+          df -h /
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-build-diagnostics
+          path: |
+            src/build/
+            src/external/*/build.log
+
