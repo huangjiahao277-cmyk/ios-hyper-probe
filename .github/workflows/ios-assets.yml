@@ -1,0 +1,24 @@
+name: Prepare public iOS assets
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  unpack:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y unzip p7zip-full zstd xz-utils
+      - name: Download exact Apple IPSW
+        run: |
+          url='https://updates.cdn-apple.com/2026FallFCS/d47bac10-cddf-4f79-a014-411e2fea1fdb/iPhone12,1_27.0_24A437_Restore.ipsw'
+          curl -fL --retry 3 "$url" -o iPhone12,1_27.0_24A437_Restore.ipsw
+          echo 'e6975490354ada847d76141b15b6e397828f737266f47cc04f7da57fe3ee904f  iPhone12,1_27.0_24A437_Restore.ipsw' | sha256sum -c -
+      - name: Inspect archive only
+        run: |
+          unzip -l iPhone12,1_27.0_24A437_Restore.ipsw | head -40
+          df -h /
+
