@@ -1,0 +1,52 @@
+name: Popsicle modules
+on:
+  push:
+    paths: ['.github/workflows/modules.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  build:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [ath12k, ffmpeg]
+    steps:
+      - name: Install compilers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang-21 llvm-21 lld-21 libssl-dev python3-yaml libtinfo6 libxml2-dev
+          df -h .
+      - name: Prepare pinned sources and toolchain
+        run: |
+          git init src
+          git -C src fetch --depth=1 https://github.com/melvincarroz/ios-hyper.git e4de8063c198cef4b664f298fb3487a9525d21e3
+          git -C src checkout --detach FETCH_HEAD
+          mkdir -p ~/theos/toolchain
+          curl -fL --retry 3 https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz | tar -xJ -C ~/theos/toolchain
+          test -x ~/theos/toolchain/linux/iphone/bin/ld
+          git init ~/theos/sdks
+          cd ~/theos/sdks
+          git sparse-checkout init --cone
+          git sparse-checkout set iPhoneOS16.5.sdk
+          git fetch --filter=blob:none --depth=1 https://github.com/theos/sdks.git 4e758fde09452752d94494591eba65624e4aa56e
+          git remote add origin https://github.com/theos/sdks.git
+          git config remote.origin.promisor true
+          git checkout --detach FETCH_HEAD
+      - name: Compile and inspect
+        working-directory: src
+        run: |
+          export EXT="$RUNNER_TEMP/modules"
+          bash external/${{ matrix.module }}/build.sh
+          cd "$EXT"
+          if [[ "${{ matrix.module }}" == ath12k ]]; then
+            set -- ath12k/out/ath12k.o
+          else
+            set -- ffmpeg/prefix/lib/libav{codec,util}.a
+          fi
+          for f; do test -s "$f"; file "$f"; done
+          sha256sum "$@" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h .
+
