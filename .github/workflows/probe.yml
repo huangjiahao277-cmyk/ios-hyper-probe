@@ -1,0 +1,39 @@
+name: Popsicle build probe
+on:
+  push:
+    paths: ['.github/workflows/probe.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  probe:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Measure hosted runner
+        run: |
+          df -h . /mnt
+          free -h
+          nproc
+          sudo du -sh /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache || true
+      - name: Free unused SDKs on disposable runner
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld device-tree-compiler python3-yaml
+      - name: Fetch pinned public source
+        run: |
+          git init src
+          git -C src fetch --depth=1 https://github.com/melvincarroz/ios-hyper.git e4de8063c198cef4b664f298fb3487a9525d21e3
+          git -C src checkout --detach FETCH_HEAD
+          df -h . /mnt
+          avail=$(df -B1 --output=avail . | tail -1)
+          echo "Free after checkout: $((avail/1000000000)) GB. Full build estimate: 80 GB." >> "$GITHUB_STEP_SUMMARY"
+      - name: Compile ARM64 loader with placeholder identity (test only)
+        working-directory: src/arch/arm64/boot
+        run: |
+          LOADER_CFLAGS=-DPAYLOAD_BASE=0xE0600000ULL LOADER_BASE=0xE8000000 bash build.sh
+          test -s loader.efi
+          file loader.efi
+          sha256sum loader.efi
+
