@@ -1,63 +1,70 @@
 name: iOS Hyper public build
-
 on:
+  push:
+    paths: ['.github/workflows/public-build.yml']
   workflow_dispatch:
-
 permissions: {}
-
 jobs:
   build:
+    if: github.event.repository.private == false
     runs-on: ubuntu-26.04
-    timeout-minutes: 360
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [ath12k, ffmpeg]
     steps:
-      - name: Install build dependencies
+      - name: Install compilers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y \
-            git curl python3 python3-venv make clang lld llvm \
-            clang-21 lld-21 llvm-21 cmake ninja-build bison flex \
-            zstd xz-utils p7zip-full unzip rsync golang \
-            binutils-aarch64-linux-gnu libssl-dev adb fastboot
-      - name: Fetch pinned source
+          sudo apt-get install -y clang-21 llvm-21 lld-21 libssl-dev python3-yaml libtinfo6 libxml2-dev
+          df -h .
+      - name: Prepare pinned sources and toolchain
         run: |
           git init src
           git -C src fetch --depth=1 https://github.com/melvincarroz/ios-hyper.git e4de8063c198cef4b664f298fb3487a9525d21e3
           git -C src checkout --detach FETCH_HEAD
+          mkdir -p ~/theos/toolchain
+          curl -fL --retry 3 https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz | tar -xJ -C ~/theos/toolchain
+          test -x ~/theos/toolchain/linux/iphone/bin/ld
+          git init ~/theos/sdks
+          cd ~/theos/sdks
+          git sparse-checkout init --cone
+          git sparse-checkout set iPhoneOS16.5.sdk
+          git fetch --filter=blob:none --depth=1 https://github.com/theos/sdks.git 4e758fde09452752d94494591eba65624e4aa56e
+          git remote add origin https://github.com/theos/sdks.git
+          git config remote.origin.promisor true
+          git checkout --detach FETCH_HEAD
+      - name: Compile and inspect
+        working-directory: src
+        run: |
+          export EXT="$RUNNER_TEMP/modules"
+          export XNUDEPS="$RUNNER_TEMP/xnu-deps" XNU_CLANG_DIR=/usr/lib/llvm-21/bin BOARD=popsicle
+          mkdir -p "$XNUDEPS/host/bin"
+          ln -s "$PWD/kernel/deps/hostinc" "$XNUDEPS/hostinc"
+          install -m755 kernel/host/xnu-clang "$XNUDEPS/host/bin/xnu-clang"
+          ln -s "$HOME/theos/toolchain/linux/iphone/bin/ld" "$XNUDEPS/host/bin/ld64"
+          bash external/${{ matrix.module }}/build.sh
+          cd "$EXT"
+          if [[ "${{ matrix.module }}" == ath12k ]]; then
+            set -- ath12k/out/ath12k.o
+          else
+            set -- ffmpeg/prefix/lib/libav{codec,util}.a
+          fi
+          for f; do test -s "$f"; file "$f"; done
+          sha256sum "$@" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h .
+      - name: Record successful checks
+        run: echo "Module verified" >> "$GITHUB_STEP_SUMMARY"
+  firmware:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
       - name: Download and verify IPSW
         run: |
           curl -fL --retry 3 \
             'https://updates.cdn-apple.com/2026FallFCS/d47bac10-cddf-4f79-a014-411e2fea1fdb/iPhone12,1_27.0_24A437_Restore.ipsw' \
             -o iPhone12,1_27.0_24A437_Restore.ipsw
           echo 'e6975490354ada847d76141b15b6e397828f737266f47cc04f7da57fe3ee904f  iPhone12,1_27.0_24A437_Restore.ipsw' | sha256sum -c -
-      - name: Prepare compiler toolchain
-        run: |
-          mkdir -p "$HOME/theos/toolchain"
-          curl -fL --retry 3 \
-            'https://github.com/L1ghtmann/llvm-project/releases/download/test-210562/iOSToolchain-x86_64.tar.xz' |
-            tar -xJ -C "$HOME/theos/toolchain"
-          git clone --filter=blob:none --sparse https://github.com/theos/sdks.git "$HOME/theos-sdks"
-          git -C "$HOME/theos-sdks" sparse-checkout set iPhoneOS16.5.sdk
-          mkdir -p "$HOME/theos/sdks"
-          mv "$HOME/theos-sdks/iPhoneOS16.5.sdk" "$HOME/theos/sdks/"
-      - name: Build safe public components
-        working-directory: src
-        run: |
-          export EXT="$RUNNER_TEMP/modules"
-          export XNUDEPS="$RUNNER_TEMP/xnu-deps"
-          export XNU_CLANG_DIR=/usr/lib/llvm-21/bin
-          export BOARD=popsicle
-          mkdir -p "$XNUDEPS/host/bin"
-          bash external/ath12k/build.sh
-          bash external/ffmpeg/build.sh
-          echo "Public components completed"
-          df -h /
-      - name: Upload diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: public-build-diagnostics
-          if-no-files-found: ignore
-          path: |
-            src/build/
-            src/external/*/build.log
-
+          echo "IPSW SHA-256 verified" >> "$GITHUB_STEP_SUMMARY"
