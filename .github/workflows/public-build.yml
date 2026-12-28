@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 permissions: {}
 jobs:
-  build:
+  modules:
     if: github.event.repository.private == false
     runs-on: ubuntu-26.04
     timeout-minutes: 35
@@ -14,12 +14,21 @@ jobs:
       matrix:
         module: [ath12k, ffmpeg]
     steps:
+      - id: cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ${{ runner.temp }}/modules/${{ matrix.module }}/out/ath12k.o
+            ${{ runner.temp }}/modules/${{ matrix.module }}/prefix
+          key: popsicle-e4de8063-llvm21-${{ matrix.module }}-v1
       - name: Install compilers
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y clang-21 llvm-21 lld-21 libssl-dev python3-yaml libtinfo6 libxml2-dev
           df -h .
       - name: Prepare pinned sources and toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           git init src
           git -C src fetch --depth=1 https://github.com/melvincarroz/ios-hyper.git e4de8063c198cef4b664f298fb3487a9525d21e3
@@ -37,6 +46,7 @@ jobs:
           git checkout --detach FETCH_HEAD
       - name: Compile and inspect
         working-directory: src
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           export EXT="$RUNNER_TEMP/modules"
           export XNUDEPS="$RUNNER_TEMP/xnu-deps" XNU_CLANG_DIR=/usr/lib/llvm-21/bin BOARD=popsicle
@@ -54,8 +64,222 @@ jobs:
           for f; do test -s "$f"; file "$f"; done
           sha256sum "$@" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h .
-      - name: Record successful checks
-        run: echo "Module verified" >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify and package ${{ matrix.module }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/${{ matrix.module }}
+          dest="$PWD/dist/${{ matrix.module }}"
+          cd "$RUNNER_TEMP"
+          case "${{ matrix.module }}" in
+            ath12k) cp modules/ath12k/out/ath12k.o "$dest/" ;;
+            ffmpeg) cp -r modules/ffmpeg/prefix/include "$dest/"
+              cp modules/ffmpeg/prefix/lib/libav{codec,util}.a "$dest/" ;;
+          esac
+          cd "$dest"
+          test -z "$(find . -type l -o -type f -empty)"
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../checksums
+          mv ../checksums SHA256SUMS
+          sha256sum -c SHA256SUMS
+          echo "Cache hit: ${{ steps.cache.outputs.cache-hit }}" >> "$GITHUB_STEP_SUMMARY"
+          cd ..
+          tar -czf ../${{ matrix.module }}.tar.gz ${{ matrix.module }}
+      - uses: actions/cache/save@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/modules/${{ matrix.module }}/out/ath12k.o
+            ${{ runner.temp }}/modules/${{ matrix.module }}/prefix
+          key: popsicle-e4de8063-llvm21-${{ matrix.module }}-v1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: public-${{ matrix.module }}
+          path: ${{ matrix.module }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+  graphics:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [turnip, osmesa]
+    steps:
+      - id: cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/results
+          key: popsicle-e4de8063-graphics-${{ matrix.module }}-v1
+      - name: Install compilers
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y clang-21 llvm-21 lld-21 libssl-dev python3-yaml libtinfo6 libxml2-dev python3-venv python3-mako python3-packaging ninja-build cmake bison flex glslang-tools spirv-tools meson pkg-config libdrm-dev libexpat1-dev
+          df -h .
+      - name: Prepare pinned sources and toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          git init src
+          git -C src fetch --depth=1 https://github.com/melvincarroz/ios-hyper.git e4de8063c198cef4b664f298fb3487a9525d21e3
+          git -C src checkout --detach FETCH_HEAD
+          mkdir -p ~/theos/toolchain
+          curl -fL --retry 3 https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz | tar -xJ -C ~/theos/toolchain
+          test -x ~/theos/toolchain/linux/iphone/bin/ld
+          git init ~/theos/sdks
+          cd ~/theos/sdks
+          git sparse-checkout init --cone
+          git sparse-checkout set iPhoneOS16.5.sdk
+          git fetch --filter=blob:none --depth=1 https://github.com/theos/sdks.git 4e758fde09452752d94494591eba65624e4aa56e
+          git remote add origin https://github.com/theos/sdks.git
+          git config remote.origin.promisor true
+          git checkout --detach FETCH_HEAD
+      - name: Compile and inspect
+        working-directory: src
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          export EXT="$RUNNER_TEMP/modules"
+          export XNUDEPS="$RUNNER_TEMP/xnu-deps" XNU_CLANG_DIR=/usr/lib/llvm-21/bin BOARD=popsicle
+          mkdir -p "$XNUDEPS/host/bin"
+          ln -s "$PWD/kernel/deps/hostinc" "$XNUDEPS/hostinc"
+          install -m755 kernel/host/xnu-clang "$XNUDEPS/host/bin/xnu-clang"
+          ln -s "$HOME/theos/toolchain/linux/iphone/bin/ld" "$XNUDEPS/host/bin/ld64"
+          export OBJ="$RUNNER_TEMP/objects"
+          mkdir -p "$OBJ" "$RUNNER_TEMP/results"
+          bash external/${{ matrix.module }}/build.sh
+          cd "$RUNNER_TEMP/results"
+          if [[ "${{ matrix.module }}" == turnip ]]; then
+            cp "$OBJ/libvulkan_freedreno.dylib" .
+            cd "$GITHUB_WORKSPACE/src"
+            rustup toolchain install 1.99.1 --profile minimal --target aarch64-apple-ios
+            bash external/metal2vulkan/build.sh
+            cd "$RUNNER_TEMP/results"
+            cp "$EXT/m2v/out/"{frontend.o,libadreno_metal_bridge.a} .
+          else
+            cp "$EXT/osmesa/out/"{libOSMesa.8.dylib,gl.xml,exported-gl.txt} .
+          fi
+          file *
+          sha256sum * | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Verify and package ${{ matrix.module }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/${{ matrix.module }}
+          dest="$PWD/dist/${{ matrix.module }}"
+          cd "$RUNNER_TEMP"
+          case "${{ matrix.module }}" in
+            turnip) cp results/{frontend.o,libadreno_metal_bridge.a,libvulkan_freedreno.dylib} "$dest/" ;;
+            osmesa) cp results/{libOSMesa.8.dylib,gl.xml,exported-gl.txt} "$dest/" ;;
+          esac
+          cd "$dest"
+          test -z "$(find . -type l -o -type f -empty)"
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../checksums
+          mv ../checksums SHA256SUMS
+          sha256sum -c SHA256SUMS
+          echo "Cache hit: ${{ steps.cache.outputs.cache-hit }}" >> "$GITHUB_STEP_SUMMARY"
+          cd ..
+          tar -czf ../${{ matrix.module }}.tar.gz ${{ matrix.module }}
+      - uses: actions/cache/save@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/results
+          key: popsicle-e4de8063-graphics-${{ matrix.module }}-v1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: public-${{ matrix.module }}
+          path: ${{ matrix.module }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+  host:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - id: cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/stage1/host/bin
+          key: popsicle-e4de8063-host-linux-v1
+      - name: Prepare build tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y flex bison m4 perl autoconf automake libtool libncurses-dev build-essential
+          git init src
+          git -C src fetch --depth=1 https://github.com/melvincarroz/ios-hyper.git e4de8063c198cef4b664f298fb3487a9525d21e3
+          git -C src checkout --detach FETCH_HEAD
+      - name: Compile and check host binaries
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          bash src/kernel/deps/stage1.sh "$RUNNER_TEMP/stage1"
+          cd "$RUNNER_TEMP/stage1/host/bin"
+          for tool in mig migcom tcsh unifdef unzbm; do
+            test -x "$tool"
+            file "$tool"
+            sha256sum "$tool" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Verify and package host
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/host
+          dest="$PWD/dist/host"
+          cd "$RUNNER_TEMP"
+          case "host" in
+            host) cp -L stage1/host/bin/{mig,migcom,tcsh,unifdef,unzbm} "$dest/" ;;
+          esac
+          cd "$dest"
+          test -z "$(find . -type l -o -type f -empty)"
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > ../checksums
+          mv ../checksums SHA256SUMS
+          sha256sum -c SHA256SUMS
+          echo "Cache hit: ${{ steps.cache.outputs.cache-hit }}" >> "$GITHUB_STEP_SUMMARY"
+          cd ..
+          tar -czf ../host.tar.gz host
+      - uses: actions/cache/save@v5
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/stage1/host/bin
+          key: popsicle-e4de8063-host-linux-v1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: public-host
+          path: host.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+  bundle:
+    needs: [modules, graphics, host]
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: public-*
+          merge-multiple: true
+          path: packages
+      - name: Check all five archives after download
+        working-directory: packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          for n in ath12k ffmpeg turnip osmesa host; do
+            tar -xzf "$n.tar.gz"
+            (cd "$n" && sha256sum -c SHA256SUMS)
+          done
+          sha256sum *.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: popsicle-public-components
+          path: |
+            packages/*.tar.gz
+            packages/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
   firmware:
     if: github.event.repository.private == false
     runs-on: ubuntu-26.04
