@@ -7,13 +7,17 @@ permissions: {}
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 360
     steps:
       - name: Install build dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y +            git curl python3 python3-venv make clang lld llvm +            clang-21 lld-21 llvm-21 cmake ninja-build bison flex +            zstd xz-utils p7zip-full unzip rsync golang +            binutils-aarch64-linux-gnu libssl-dev adb fastboot
+          sudo apt-get install -y \
+            git curl python3 python3-venv make clang lld llvm \
+            clang-21 lld-21 llvm-21 cmake ninja-build bison flex \
+            zstd xz-utils p7zip-full unzip rsync golang \
+            binutils-aarch64-linux-gnu libssl-dev adb fastboot
       - name: Fetch pinned source
         run: |
           git init src
@@ -21,12 +25,15 @@ jobs:
           git -C src checkout --detach FETCH_HEAD
       - name: Download and verify IPSW
         run: |
-          curl -fL --retry 3 +            'https://updates.cdn-apple.com/2026FallFCS/d47bac10-cddf-4f79-a014-411e2fea1fdb/iPhone12,1_27.0_24A437_Restore.ipsw' +            -o iPhone12,1_27.0_24A437_Restore.ipsw
+          curl -fL --retry 3 \
+            'https://updates.cdn-apple.com/2026FallFCS/d47bac10-cddf-4f79-a014-411e2fea1fdb/iPhone12,1_27.0_24A437_Restore.ipsw' \
+            -o iPhone12,1_27.0_24A437_Restore.ipsw
           echo 'e6975490354ada847d76141b15b6e397828f737266f47cc04f7da57fe3ee904f  iPhone12,1_27.0_24A437_Restore.ipsw' | sha256sum -c -
       - name: Prepare compiler toolchain
         run: |
           mkdir -p "$HOME/theos/toolchain"
-          curl -fL --retry 3 +            'https://github.com/L1ghtmann/llvm-project/releases/download/test-210562/iOSToolchain-x86_64.tar.xz' |
+          curl -fL --retry 3 \
+            'https://github.com/L1ghtmann/llvm-project/releases/download/test-210562/iOSToolchain-x86_64.tar.xz' |
             tar -xJ -C "$HOME/theos/toolchain"
           git clone --filter=blob:none --sparse https://github.com/theos/sdks.git "$HOME/theos-sdks"
           git -C "$HOME/theos-sdks" sparse-checkout set iPhoneOS16.5.sdk
@@ -49,6 +56,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: public-build-diagnostics
+          if-no-files-found: ignore
+          if-no-files-found: ignore
           path: |
             src/build/
             src/external/*/build.log
